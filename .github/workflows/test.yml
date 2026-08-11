@@ -1,0 +1,45 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile
+        run: python3 -m compileall -q bin tests
+      - name: Test
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Validate shell
+        run: bash -n install.sh uninstall.sh wrappers/* scripts/*.sh
+      - name: Installer smoke test
+        run: |
+          smoke_root=$(mktemp -d)
+          DESTDIR="$smoke_root" ./install.sh
+          PASARGUARD_MIGRATION_INSTALL_ROOT="$smoke_root/opt/pasarguard-migration-kit" \
+            "$smoke_root/usr/local/bin/pasarguard-preflight" --help >/dev/null
+          PASARGUARD_MIGRATION_INSTALL_ROOT="$smoke_root/opt/pasarguard-migration-kit" \
+            "$smoke_root/usr/local/bin/pasarguard-bulk-migrate" --help >/dev/null
+          DESTDIR="$smoke_root" ./uninstall.sh
+          test ! -e "$smoke_root/opt/pasarguard-migration-kit"
+      - name: Release archive smoke test
+        run: |
+          ./scripts/build-release.sh
+          cd dist
+          sha256sum -c SHA256SUMS
+      - name: Reject private migration artifacts
+        run: |
+          ! grep -RIE 'pg_key_[0-9a-f-]{16,}|BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|/sub/[A-Za-z0-9_-]{16,}' \
+            --exclude-dir=.git --exclude='test_*.py' .

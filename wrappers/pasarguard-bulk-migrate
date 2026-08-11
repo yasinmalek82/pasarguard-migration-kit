@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+install_root=${PASARGUARD_MIGRATION_INSTALL_ROOT:-/opt/pasarguard-migration-kit}
+exec python3 "${install_root}/bin/pasarguard_bulk_migrate.py" "$@"

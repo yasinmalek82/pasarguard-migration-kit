@@ -1,0 +1,8 @@
+{
+  "source_groups": {
+    "__none__": "standard",
+    "family": "standard",
+    "vip": ["premium"]
+  },
+  "target_group_options": ["standard", "premium"]
+}
