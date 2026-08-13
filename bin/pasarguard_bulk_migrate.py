@@ -190,18 +190,61 @@ def classify_source_status(enabled: bool, expiry_ms: int, total: int, used: int,
     return "active"
 
 
+def source_text(value: Any, location: str, allow_empty: bool = True) -> str:
+    if value is None:
+        text = ""
+    elif isinstance(value, bytes):
+        try:
+            text = value.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise BulkError(
+                f"3x-ui contains non-UTF-8 text at {location}; content was not displayed. "
+                "Repair that field or use a verified backup with valid text encoding."
+            ) from exc
+    else:
+        text = str(value)
+    if not allow_empty and not text:
+        raise BulkError(f"3x-ui contains an empty required text value at {location}")
+    return text
+
+
 def read_source_users(db: sqlite3.Connection, now_ms: int | None = None) -> list[SourceUser]:
     now_ms = now_ms or int(datetime.now(tz=UTC).timestamp() * 1000)
-    clients = db.execute("SELECT * FROM clients ORDER BY id").fetchall()
-    traffic_rows = db.execute("SELECT * FROM client_traffics").fetchall()
+    clients = db.execute(
+        """
+        SELECT id,
+               CAST(email AS BLOB) AS email_raw,
+               CAST(sub_id AS BLOB) AS sub_id_raw,
+               CAST(uuid AS BLOB) AS uuid_raw,
+               CAST(flow AS BLOB) AS flow_raw,
+               limit_ip, total_gb, expiry_time, enable,
+               CAST(group_name AS BLOB) AS group_name_raw
+        FROM clients
+        ORDER BY id
+        """
+    ).fetchall()
+    traffic_rows = db.execute(
+        """
+        SELECT id, CAST(email AS BLOB) AS email_raw,
+               enable, up, down, expiry_time, total
+        FROM client_traffics
+        """
+    ).fetchall()
     traffic_by_email: dict[str, list[sqlite3.Row]] = defaultdict(list)
     for row in traffic_rows:
-        traffic_by_email[str(row["email"])].append(row)
+        email = source_text(row["email_raw"], f"client_traffics.email row id={integer(row['id'])}", False)
+        traffic_by_email[email].append(row)
 
-    usernames = [str(row["email"]) for row in clients]
+    usernames = [
+        source_text(row["email_raw"], f"clients.email row id={integer(row['id'])}", False)
+        for row in clients
+    ]
     if len(usernames) != len(set(usernames)):
         raise BulkError("Duplicate source usernames found")
-    sub_ids = [str(row["sub_id"] or "") for row in clients]
+    sub_ids = [
+        source_text(row["sub_id_raw"], f"clients.sub_id row id={integer(row['id'])}", False)
+        for row in clients
+    ]
     if any(not item for item in sub_ids) or len(sub_ids) != len(set(sub_ids)):
         raise BulkError("Missing or duplicate source subscription IDs found")
 
@@ -209,15 +252,24 @@ def read_source_users(db: sqlite3.Connection, now_ms: int | None = None) -> list
     external_by_client: dict[int, list[str]] = defaultdict(list)
     if "client_external_links" in tables:
         for row in db.execute(
-            "SELECT client_id, value FROM client_external_links WHERE kind = 'subscription' ORDER BY sort_index, id"
+            """
+            SELECT id, client_id, CAST(value AS BLOB) AS value_raw
+            FROM client_external_links
+            WHERE kind = 'subscription'
+            ORDER BY sort_index, id
+            """
         ):
-            value = str(row["value"] or "").strip()
+            value = source_text(
+                row["value_raw"],
+                f"client_external_links.value row id={integer(row['id'])}",
+            ).strip()
             if value:
                 external_by_client[integer(row["client_id"])].append(value)
 
     result: list[SourceUser] = []
     for client in clients:
-        username = str(client["email"])
+        client_id = integer(client["id"])
+        username = source_text(client["email_raw"], f"clients.email row id={client_id}", False)
         matched = traffic_by_email.get(username, [])
         if len(matched) != 1:
             raise BulkError(f"Expected one traffic row for {username}, found {len(matched)}")
@@ -236,7 +288,8 @@ def read_source_users(db: sqlite3.Connection, now_ms: int | None = None) -> list
 
         memberships = db.execute(
             """
-            SELECT ci.inbound_id, ci.flow_override, i.enable AS inbound_enable
+            SELECT ci.inbound_id, CAST(ci.flow_override AS BLOB) AS flow_override_raw,
+                   i.enable AS inbound_enable
             FROM client_inbounds AS ci
             LEFT JOIN inbounds AS i ON i.id = ci.inbound_id
             WHERE ci.client_id = ?
@@ -247,14 +300,18 @@ def read_source_users(db: sqlite3.Connection, now_ms: int | None = None) -> list
         active_inbounds: list[int] = []
         inactive_inbounds: list[int] = []
         flows: set[str] = set()
-        base_flow = str(client["flow"] or "none").strip() or "none"
+        base_flow = source_text(client["flow_raw"], f"clients.flow row id={client_id}").strip() or "none"
         for membership in memberships:
             inbound_id = integer(membership["inbound_id"])
             if membership["inbound_enable"] is None:
                 raise BulkError(f"Orphan inbound relation {inbound_id} for {username}")
             if integer(membership["inbound_enable"]) == 1:
                 active_inbounds.append(inbound_id)
-                flows.add(str(membership["flow_override"] or "").strip() or base_flow)
+                override = source_text(
+                    membership["flow_override_raw"],
+                    f"client_inbounds.flow_override client_id={client_id} inbound_id={inbound_id}",
+                ).strip()
+                flows.add(override or base_flow)
             else:
                 inactive_inbounds.append(inbound_id)
 
@@ -271,11 +328,15 @@ def read_source_users(db: sqlite3.Connection, now_ms: int | None = None) -> list
                 source_status = "no_access"
         result.append(
             SourceUser(
-                client_id=integer(client["id"]),
+                client_id=client_id,
                 username=username,
-                sub_id=str(client["sub_id"]),
-                vless_uuid=normalize_uuid(client["uuid"], username),
-                source_group=clean_source_group(client["group_name"]),
+                sub_id=source_text(client["sub_id_raw"], f"clients.sub_id row id={client_id}", False),
+                vless_uuid=normalize_uuid(
+                    source_text(client["uuid_raw"], f"clients.uuid row id={client_id}", False), username
+                ),
+                source_group=clean_source_group(
+                    source_text(client["group_name_raw"], f"clients.group_name row id={client_id}")
+                ),
                 source_status=source_status,
                 enabled=client_enabled,
                 total=total,

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 - 2026-08-14
+
+- Fixed Manager audits failing when an unused legacy 3x-ui text column contains non-UTF-8 bytes.
+- Source inventory now selects only required columns and decodes identity fields explicitly.
+- Added privacy-safe diagnostics that identify the exact required field without displaying its contents.
+- Added clear file/type diagnostics for invalid Journal, Gateway map and generated Nginx config inputs.
+
 ## 1.1.0 - 2026-08-14
 
 - Added an interactive and scriptable post-migration manager.

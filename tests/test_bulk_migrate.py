@@ -184,6 +184,24 @@ class BulkTests(unittest.TestCase):
         with self.assertRaisesRegex(bulk.BulkError, "Duplicate source VLESS UUIDs"):
             bulk.read_source_users(self.db, now_ms=1_700_000_000_000)
 
+    def test_invalid_utf8_in_unused_client_column_does_not_break_inventory(self):
+        self.add_user("safe_identity", expiry=4_102_444_800_000)
+        self.db.execute("ALTER TABLE clients ADD COLUMN legacy_comment TEXT")
+        self.db.execute("UPDATE clients SET legacy_comment = CAST(X'DB' AS TEXT)")
+        self.db.commit()
+        users = bulk.read_source_users(self.db, now_ms=1_700_000_000_000)
+        self.assertEqual([user.username for user in users], ["safe_identity"])
+
+    def test_invalid_utf8_in_required_identity_reports_exact_field_safely(self):
+        self.add_user("broken_identity", expiry=4_102_444_800_000)
+        self.db.execute("UPDATE clients SET email = CAST(X'DB' AS TEXT)")
+        self.db.commit()
+        with self.assertRaises(bulk.BulkError) as raised:
+            bulk.read_source_users(self.db, now_ms=1_700_000_000_000)
+        message = str(raised.exception)
+        self.assertIn("clients.email row id=1", message)
+        self.assertIn("content was not displayed", message)
+
     def test_target_authoritative_group_change_rolls_back_when_probe_fails(self):
         self.add_user("target_owner", expiry=4_102_444_800_000)
         user = bulk.read_source_users(self.db, now_ms=1_700_000_000_000)[0]

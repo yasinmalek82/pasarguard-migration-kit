@@ -211,6 +211,24 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(set(activity), {opaque})
         self.assertEqual(activity[opaque]["bytes"], 321)
 
+    def test_binary_journal_error_names_file_without_printing_contents(self):
+        binary = self.root / "journal.json"
+        binary.write_bytes(b"\xdb\x00\xffsecret-material")
+        os.chmod(binary, 0o600)
+        with self.assertRaises(manager.ManagerError) as raised:
+            manager.load_private_json(str(binary), "Migration journal")
+        message = str(raised.exception)
+        self.assertIn(str(binary), message)
+        self.assertIn("first-bytes=db00ff7365637265", message)
+        self.assertNotIn("secret-material", message)
+
+    def test_sqlite_mislabeled_as_journal_is_identified(self):
+        binary = self.root / "journal.json"
+        binary.write_bytes(b"SQLite format 3\x00binary")
+        os.chmod(binary, 0o600)
+        with self.assertRaisesRegex(manager.ManagerError, "SQLite database"):
+            manager.load_private_json(str(binary), "Migration journal")
+
     def test_rebuild_map_is_atomic_and_keeps_private_mode(self):
         self.journal["users"]["mother"]["target_subscription_url"] = FakeApi.base_url + "sub/recovered_456"
         backup, activity_backup = manager.rebuild_gateway_maps(
