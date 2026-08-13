@@ -93,7 +93,9 @@ Run a real pilot with an HWID-capable client before using device limits in bulk.
 
 ## Post-migration manager
 
-Run `sudo pasarguard-manager` for the interactive terminal menu. It shows a redacted Gateway table, audits source/target/map consistency, recovers a deleted PasarGuard user with the original VLESS UUID, rebuilds installed maps atomically, and measures whether old Xray traffic stayed quiet long enough for a stop test.
+Run `sudo pasarguard-manager` for the interactive terminal menu. It shows a redacted Gateway table, audits source/target/map and entitlement consistency, reconciles renewal changes made in 3x-ui, recovers a deleted PasarGuard user with the original VLESS UUID, rebuilds installed maps atomically, and measures whether old Xray traffic stayed quiet long enough for a stop test.
+
+`entitlement-reconcile` is dry-run by default and requires its exact `PLAN_ID` before writing. It never resets PasarGuard usage. For a limited plan it preserves the target counter and adjusts the target limit so its remaining quota matches the current 3x-ui period. Deleted users, UUID conflicts, stale journal identities and target-authoritative users are reported but never modified by this command.
 
 The optional activity monitor records only timestamp, an opaque path fingerprint, HTTP status and response size. It never logs client IPs, subscription tokens, request URIs or User-Agents. A real HWID-capable client test is still required when PasarGuard returns a device challenge.
 

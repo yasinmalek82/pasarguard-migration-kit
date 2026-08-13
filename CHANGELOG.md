@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 - 2026-08-14
+
+- Added PLAN_ID-gated reconciliation for renewals performed in the legacy 3x-ui panel.
+- Added entitlement audit checks for status, expiry, remaining quota, groups and device limits.
+- Preserved PasarGuard traffic counters while matching the customer-safe remaining quota from the current 3x-ui period.
+- Excluded deleted targets, UUID conflicts, stale identities and target-authoritative users from automated writes.
+- Added batch rollback, post-write verification and a private Journal maintenance record.
+
 ## 1.1.2 - 2026-08-14
 
 - Fixed the remaining Manager audit failure on legacy SQLite databases by reading source text as raw bytes before field-level validation.

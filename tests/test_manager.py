@@ -63,6 +63,12 @@ class FakeRecoveryApi(FakeApi):
         self.target = None
 
 
+class FakeEntitlementApi(FakeApi):
+    def modify_user(self, _user_id, payload):
+        self.target.update(payload)
+        return dict(self.target)
+
+
 class ManagerTests(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
@@ -170,6 +176,146 @@ class ManagerTests(unittest.TestCase):
         self.journal["users"]["mother"]["target_authoritative"] = True
         with self.assertRaisesRegex(manager.ManagerError, "target-authoritative"):
             manager.recovery_plan(FakeApi(), self.journal, {"mother": self.user}, "mother")
+
+    def test_entitlement_plan_preserves_target_usage_and_matches_source_remaining(self):
+        target = {
+            "id": 7,
+            "username": "mother",
+            "status": "on_hold",
+            "expire": 0,
+            "data_limit": 900,
+            "used_traffic": 200,
+            "group_ids": [1],
+            "hwid_limit": 2,
+            "proxy_settings": {"vless": {"id": self.user_uuid}},
+        }
+        plan_id, changes, skipped = manager.build_entitlement_plan(
+            FakeEntitlementApi(target), self.journal, {"mother": self.user}, workers=1
+        )
+        self.assertEqual(len(plan_id), 20)
+        self.assertFalse(skipped)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0].desired["data_limit"], 950)
+        self.assertIn("status", changes[0].fields)
+        self.assertIn("quota", changes[0].fields)
+        self.assertIn("expiry", changes[0].fields)
+
+    def test_entitlement_plan_skips_target_authoritative_and_uuid_conflict(self):
+        target = {
+            "id": 7,
+            "username": "mother",
+            "status": "active",
+            "expire": manager.target_expire(self.user),
+            "data_limit": 750,
+            "used_traffic": 0,
+            "group_ids": [1],
+            "hwid_limit": 2,
+            "proxy_settings": {"vless": {"id": str(uuid4())}},
+        }
+        plan_id, changes, skipped = manager.build_entitlement_plan(
+            FakeEntitlementApi(target), self.journal, {"mother": self.user}, workers=1
+        )
+        self.assertEqual(len(plan_id), 20)
+        self.assertFalse(changes)
+        self.assertEqual(skipped["mother"], "TARGET_UUID_CONFLICT")
+        self.journal["users"]["mother"]["target_authoritative"] = True
+        _plan_id, changes, skipped = manager.build_entitlement_plan(
+            FakeEntitlementApi(target), self.journal, {"mother": self.user}, workers=1
+        )
+        self.assertFalse(changes)
+        self.assertEqual(skipped["mother"], "TARGET_AUTHORITATIVE")
+
+    def test_entitlement_plan_does_not_top_up_quota_without_a_period_change(self):
+        target = {
+            "id": 7,
+            "username": "mother",
+            "status": "active",
+            "expire": manager.target_expire(self.user),
+            "data_limit": 950,
+            "used_traffic": 300,
+            "group_ids": [1],
+            "hwid_limit": 2,
+            "proxy_settings": {"vless": {"id": self.user_uuid}},
+        }
+        _plan_id, changes, skipped = manager.build_entitlement_plan(
+            FakeEntitlementApi(target), self.journal, {"mother": self.user}, workers=1
+        )
+        self.assertFalse(changes)
+        self.assertFalse(skipped)
+
+    def test_entitlement_reconcile_requires_plan_and_records_success(self):
+        journal_path = self.root / "journal.json"
+        journal_path.write_text(json.dumps(self.journal))
+        os.chmod(journal_path, 0o600)
+        target = {
+            "id": 7,
+            "username": "mother",
+            "status": "on_hold",
+            "expire": 0,
+            "data_limit": 900,
+            "used_traffic": 200,
+            "group_ids": [1],
+            "hwid_limit": 2,
+            "proxy_settings": {"vless": {"id": self.user_uuid}},
+        }
+        api = FakeEntitlementApi(target)
+        plan_id = manager.build_entitlement_plan(
+            api, self.journal, {"mother": self.user}, workers=1
+        )[0]
+        args = SimpleNamespace(
+            workers=1,
+            apply=True,
+            plan_id=plan_id,
+            journal=str(journal_path),
+        )
+        with patch.object(manager, "validate_live_hwid_settings"):
+            manager.reconcile_entitlements(args, api, self.journal, {"mother": self.user})
+        self.assertEqual(api.target["data_limit"], 950)
+        self.assertEqual(api.target["status"], "active")
+        saved = json.loads(journal_path.read_text())
+        self.assertEqual(saved["last_entitlement_reconcile"]["updated_users"], ["mother"])
+
+    def test_entitlement_reconcile_rolls_back_current_user_when_verification_fails(self):
+        journal_path = self.root / "journal.json"
+        journal_path.write_text(json.dumps(self.journal))
+        os.chmod(journal_path, 0o600)
+        target = {
+            "id": 7,
+            "username": "mother",
+            "status": "on_hold",
+            "expire": 0,
+            "data_limit": 900,
+            "used_traffic": 200,
+            "group_ids": [1],
+            "hwid_limit": 2,
+            "note": "before",
+            "proxy_settings": {"vless": {"id": self.user_uuid}},
+        }
+        original = dict(target)
+        api = FakeEntitlementApi(target)
+        plan_id = manager.build_entitlement_plan(
+            api, self.journal, {"mother": self.user}, workers=1
+        )[0]
+        args = SimpleNamespace(workers=1, apply=True, plan_id=plan_id, journal=str(journal_path))
+        checks = 0
+
+        original_entitlement_fields = manager.entitlement_fields
+
+        def fail_verification(*call_args, **call_kwargs):
+            nonlocal checks
+            checks += 1
+            if checks == 3:
+                return ("quota",)
+            return original_entitlement_fields(*call_args, **call_kwargs)
+
+        with patch.object(manager, "validate_live_hwid_settings"), patch.object(
+            manager, "entitlement_fields", side_effect=fail_verification
+        ):
+            with self.assertRaisesRegex(manager.ManagerError, "verification failed"):
+                manager.reconcile_entitlements(args, api, self.journal, {"mother": self.user})
+        self.assertEqual(api.target["status"], original["status"])
+        self.assertEqual(api.target["data_limit"], original["data_limit"])
+        self.assertEqual(api.target["note"], original["note"])
 
     def test_recovery_updates_journal_and_gateway_map_transactionally(self):
         journal_path = self.root / "journal.json"

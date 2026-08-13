@@ -27,7 +27,9 @@ from pasarguard_bulk_migrate import (
     expected_final_status,
     expected_hwid_limit,
     finalize_inactive_user,
+    parse_expire,
     read_source_users,
+    target_expire,
     target_username_from_source,
     validate_fresh_target,
     validate_live_hwid_settings,
@@ -71,6 +73,15 @@ class AuditRow:
     @property
     def state(self) -> str:
         return self.issues[0] if self.issues else "OK"
+
+
+@dataclass(frozen=True)
+class EntitlementChange:
+    username: str
+    target_id: int
+    desired: dict[str, Any]
+    rollback: dict[str, Any]
+    fields: tuple[str, ...]
 
 
 def now_utc() -> datetime:
@@ -217,6 +228,77 @@ def resolve_target(api: BulkApi, entry: dict[str, Any]) -> tuple[dict[str, Any] 
     return (api.user_by_username(username) if username else None), bool(username)
 
 
+def desired_entitlement(
+    user: SourceUser,
+    entry: dict[str, Any],
+    target: dict[str, Any],
+    ip_limit_policy: str,
+) -> dict[str, Any]:
+    target_used = max(integer(target.get("used_traffic")), 0)
+    if user.total == 0:
+        data_limit = 0
+    else:
+        # PasarGuard has already counted traffic since migration. Preserve that
+        # counter and make its remaining quota equal the current 3x-ui period.
+        data_limit = max(target_used + user.remaining, 1)
+    payload: dict[str, Any] = {
+        "status": expected_final_status(user),
+        "expire": target_expire(user),
+        "data_limit": data_limit,
+        "group_ids": sorted(set(map(int, entry.get("target_group_ids") or []))),
+        "note": (
+            f"3x-ui renewal reconcile; source_id={user.client_id}; source_status={user.source_status}; "
+            f"source_remaining={user.remaining}; target_used={target_used}; uuid_fp={user.uuid_fingerprint}"
+        )[:500],
+    }
+    if user.source_status == "on_hold":
+        payload["expire"] = 0
+        payload["on_hold_expire_duration"] = max(abs(user.expiry_ms) // 1000, 1)
+    hwid = expected_hwid_limit(user, ip_limit_policy)
+    if hwid is not None:
+        payload["hwid_limit"] = hwid
+    return payload
+
+
+def entitlement_fields(
+    user: SourceUser,
+    target: dict[str, Any],
+    desired: dict[str, Any],
+    ip_limit_policy: str,
+    include_quota: bool = True,
+) -> tuple[str, ...]:
+    changed: list[str] = []
+    if str(target.get("status")) != str(desired["status"]):
+        changed.append("status")
+    if include_quota and integer(target.get("data_limit"), -1) != integer(desired["data_limit"]):
+        changed.append("quota")
+    if set(map(int, target.get("group_ids") or [])) != set(map(int, desired["group_ids"])):
+        changed.append("groups")
+    expected_hwid = expected_hwid_limit(user, ip_limit_policy)
+    if expected_hwid is not None and integer(target.get("hwid_limit"), -1) != expected_hwid:
+        changed.append("device")
+    actual_expire = parse_expire(target.get("expire"))
+    expected_expire = parse_expire(desired.get("expire"))
+    if abs(actual_expire - expected_expire) > 1000:
+        changed.append("expiry")
+    return tuple(changed)
+
+
+def entitlement_rollback(target: dict[str, Any], desired: dict[str, Any]) -> dict[str, Any]:
+    rollback = {
+        "status": target.get("status"),
+        "expire": target.get("expire") or 0,
+        "data_limit": integer(target.get("data_limit")),
+        "group_ids": list(map(int, target.get("group_ids") or [])),
+        "note": target.get("note") or "",
+    }
+    if "hwid_limit" in desired:
+        rollback["hwid_limit"] = integer(target.get("hwid_limit"))
+    if target.get("status") == "on_hold" and target.get("on_hold_expire_duration") is not None:
+        rollback["on_hold_expire_duration"] = integer(target.get("on_hold_expire_duration"))
+    return rollback
+
+
 def audit_gateway_users(
     api: BulkApi,
     journal: dict[str, Any],
@@ -282,6 +364,35 @@ def audit_gateway_users(
                 elif recovered_by_name or integer(target.get("id")) != integer(entry.get("target_user_id")):
                     target_state = "REPLACED"
                     issues.append("JOURNAL_TARGET_STALE")
+                if (
+                    source_user is not None
+                    and source_state != "IDENTITY_CHANGED"
+                    and not entry.get("target_authoritative")
+                    and "TARGET_UUID_CONFLICT" not in issues
+                ):
+                    desired = desired_entitlement(
+                        source_user,
+                        entry,
+                        target,
+                        str(journal.get("ip_limit_policy") or "block"),
+                    )
+                    trigger_fields = entitlement_fields(
+                        source_user,
+                        target,
+                        desired,
+                        str(journal.get("ip_limit_policy") or "block"),
+                        include_quota=False,
+                    )
+                    if trigger_fields:
+                        issues.extend(
+                            "ENTITLEMENT_" + field.upper() + "_MISMATCH"
+                            for field in entitlement_fields(
+                                source_user,
+                                target,
+                                desired,
+                                str(journal.get("ip_limit_policy") or "block"),
+                            )
+                        )
 
         old_path = "/sub/" + str(entry.get("source_sub_id", ""))
         expected_target = ""
@@ -540,6 +651,176 @@ def readiness(
         return True
     print("\nTRAFFIC GATE PASSED, but service state is unknown; verify it manually before uninstalling.")
     return False
+
+
+def build_entitlement_plan(
+    api: BulkApi,
+    journal: dict[str, Any],
+    source: dict[str, SourceUser],
+    workers: int,
+) -> tuple[str, list[EntitlementChange], dict[str, str]]:
+    policy = str(journal.get("ip_limit_policy") or "block")
+    candidates = {
+        username: entry
+        for username, entry in journal["users"].items()
+        if isinstance(entry, dict) and not entry.get("skip_gateway")
+    }
+    targets: dict[str, tuple[dict[str, Any] | None, bool] | Exception] = {}
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, 16))) as executor:
+        futures = {
+            executor.submit(resolve_target, api, entry): username
+            for username, entry in candidates.items()
+        }
+        for future in as_completed(futures):
+            username = futures[future]
+            try:
+                targets[username] = future.result()
+            except Exception as exc:
+                targets[username] = exc
+
+    changes: list[EntitlementChange] = []
+    skipped: dict[str, str] = {}
+    for username, entry in sorted(candidates.items()):
+        user = source.get(username)
+        if user is None:
+            skipped[username] = "SOURCE_MISSING"
+            continue
+        if entry.get("target_authoritative"):
+            skipped[username] = "TARGET_AUTHORITATIVE"
+            continue
+        if (
+            user.sub_id != str(entry.get("source_sub_id") or "")
+            or user.uuid_fingerprint != str(entry.get("source_uuid_fingerprint") or "")
+        ):
+            skipped[username] = "SOURCE_IDENTITY_CHANGED"
+            continue
+        target_result = targets[username]
+        if isinstance(target_result, Exception):
+            skipped[username] = "TARGET_API_ERROR"
+            continue
+        target, recovered_by_name = target_result
+        if target is None:
+            skipped[username] = "TARGET_MISSING"
+            continue
+        actual_uuid = str((((target.get("proxy_settings") or {}).get("vless") or {}).get("id")) or "")
+        if actual_uuid.lower() != user.vless_uuid.lower():
+            skipped[username] = "TARGET_UUID_CONFLICT"
+            continue
+        if recovered_by_name or integer(target.get("id")) != integer(entry.get("target_user_id")):
+            skipped[username] = "JOURNAL_TARGET_STALE"
+            continue
+        if not entry.get("target_group_ids"):
+            skipped[username] = "TARGET_GROUPS_MISSING"
+            continue
+        desired = desired_entitlement(user, entry, target, policy)
+        trigger_fields = entitlement_fields(user, target, desired, policy, include_quota=False)
+        if not trigger_fields:
+            continue
+        fields = entitlement_fields(user, target, desired, policy)
+        changes.append(
+            EntitlementChange(
+                username=username,
+                target_id=integer(target["id"]),
+                desired=desired,
+                rollback=entitlement_rollback(target, desired),
+                fields=fields,
+            )
+        )
+    material = {
+        "schema": 1,
+        "action": "renewal-entitlement-reconcile",
+        "panel": api.base_url,
+        "policy": policy,
+        "changes": [
+            {
+                "username": change.username,
+                "target_id": change.target_id,
+                "fields": change.fields,
+                "desired": change.desired,
+            }
+            for change in changes
+        ],
+        "skipped": skipped,
+    }
+    plan_id = hashlib.sha256(canonical_json(material).encode()).hexdigest()[:20]
+    return plan_id, changes, skipped
+
+
+def reconcile_entitlements(
+    args: argparse.Namespace,
+    api: BulkApi,
+    journal: dict[str, Any],
+    source: dict[str, SourceUser],
+) -> None:
+    plan_id, changes, skipped = build_entitlement_plan(api, journal, source, args.workers)
+    print("=== RENEWAL ENTITLEMENT RECONCILE ===")
+    print("authority: current 3x-ui subscription period")
+    print("quota-policy: preserve PasarGuard usage; match 3x-ui remaining quota")
+    for change in changes:
+        print(
+            f"UPDATE {change.username}: fields={','.join(change.fields)} "
+            f"target-limit={integer(change.desired['data_limit'])}"
+        )
+    for username, reason in skipped.items():
+        print(f"SKIP {username}: {reason}")
+    print(f"changes={len(changes)} skipped={len(skipped)}")
+    print(f"PLAN_ID={plan_id}")
+    if not args.apply and getattr(args, "interactive_apply", False):
+        entered = input("Paste PLAN_ID to apply all UPDATE rows, or press Enter to cancel: ").strip()
+        if not entered:
+            print("NO WRITES SENT")
+            return
+        args.apply = True
+        args.plan_id = entered
+    if not args.apply:
+        print("NO WRITES SENT")
+        return
+    if args.plan_id != plan_id:
+        raise ManagerError("--plan-id does not match this entitlement plan")
+    if not changes:
+        print("NO ENTITLEMENT CHANGES REQUIRED")
+        return
+    policy = str(journal.get("ip_limit_policy") or "block")
+    if policy == "device":
+        validate_live_hwid_settings(api, [source[change.username] for change in changes])
+
+    applied: list[EntitlementChange] = []
+    journal_path = Path(args.journal).expanduser()
+    journal_backup = backup_private(journal_path)
+    try:
+        for change in changes:
+            updated = api.modify_user(change.target_id, change.desired)
+            applied.append(change)
+            remaining = entitlement_fields(
+                source[change.username],
+                updated,
+                change.desired,
+                policy,
+            )
+            if remaining:
+                raise ManagerError(
+                    f"Entitlement verification failed for {change.username}: {','.join(remaining)}"
+                )
+        journal["last_entitlement_reconcile"] = {
+            "at": now_utc().isoformat(timespec="seconds"),
+            "plan_id": plan_id,
+            "updated_users": [change.username for change in changes],
+            "skipped": skipped,
+        }
+        journal["maintenance_updated_at"] = now_utc().isoformat(timespec="seconds")
+        journal["maintenance_revision"] = integer(journal.get("maintenance_revision")) + 1
+        write_journal(args.journal, journal)
+    except Exception:
+        for change in reversed(applied):
+            try:
+                api.modify_user(change.target_id, change.rollback)
+            except Exception as rollback_error:
+                print(f"ROLLBACK FAILED for {change.username}: {rollback_error}", file=sys.stderr)
+        shutil.copy2(journal_backup, journal_path)
+        os.chmod(journal_path, 0o600)
+        raise
+    print(f"RECONCILED+VERIFIED: users={len(applied)}")
+    print(f"journal-backup: {journal_backup}")
 
 
 def recovery_plan(
@@ -908,6 +1189,13 @@ def build_parser() -> argparse.ArgumentParser:
     rebuild.add_argument("--apply", action="store_true")
     activity = commands.add_parser("activity-enable", help="Enable privacy-safe per-user Gateway refresh monitoring")
     activity.add_argument("--apply", action="store_true")
+    reconcile = commands.add_parser(
+        "entitlement-reconcile",
+        help="Reconcile renewed 3x-ui periods into existing PasarGuard users",
+    )
+    reconcile.add_argument("--workers", type=int, default=8)
+    reconcile.add_argument("--apply", action="store_true")
+    reconcile.add_argument("--plan-id")
     return parser
 
 
@@ -921,6 +1209,7 @@ def interactive(args: argparse.Namespace) -> int:
         print("5) Recover deleted PasarGuard user")
         print("6) Rebuild installed Gateway maps")
         print("7) Enable privacy-safe Gateway activity monitoring")
+        print("8) Reconcile 3x-ui renewals into PasarGuard")
         print("0) Exit")
         choice = input("Select: ").strip()
         try:
@@ -956,6 +1245,12 @@ def interactive(args: argparse.Namespace) -> int:
             elif choice == "7":
                 args.command = "activity-enable"
                 args.apply = input("Type APPLY to enable monitoring and reload Nginx: ").strip() == "APPLY"
+            elif choice == "8":
+                args.command = "entitlement-reconcile"
+                args.workers = 8
+                args.apply = False
+                args.plan_id = None
+                args.interactive_apply = True
             else:
                 print("Invalid selection")
                 continue
@@ -999,6 +1294,9 @@ def execute(args: argparse.Namespace) -> int:
     api = api_for(args, journal)
     if args.command == "recover":
         recover_user(args, api, journal, source)
+        return 0
+    if args.command == "entitlement-reconcile":
+        reconcile_entitlements(args, api, journal, source)
         return 0
     installed = load_installed_map(args.installed_map)
     rows = audit_gateway_users(api, journal, source, installed, activity, args.workers)

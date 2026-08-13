@@ -319,7 +319,7 @@ Gateway فقط Subscription را منتقل می‌کند. اگر Xray قدیم�
 sudo pasarguard-manager
 ```
 
-منو می‌تواند جدول بدون Token را نمایش دهد، Source/Target/Map را Audit کند، Snapshot ترافیک قدیمی بگیرد، آمادگی خاموشی را بسنجد، کاربر حذف‌شده مقصد را بازیابی کند و Mapها را اتمیک بازسازی کند.
+منو می‌تواند جدول بدون Token را نمایش دهد، Source/Target/Map و مشخصات اشتراک را Audit کند، تمدیدهای ثبت‌شده در 3x-ui را با PasarGuard تطبیق دهد، Snapshot ترافیک قدیمی بگیرد، آمادگی خاموشی را بسنجد، کاربر حذف‌شده مقصد را بازیابی کند و Mapها را اتمیک بازسازی کند.
 
 فرمان‌های غیرتعاملی:
 
@@ -329,6 +329,27 @@ sudo pasarguard-manager audit --problems
 sudo pasarguard-manager snapshot
 sudo pasarguard-manager readiness --quiet-hours 72 --stop-test-hours 72
 ```
+
+### تطبیق تمدیدهای ثبت‌شده در 3x-ui
+
+اگر در دوره گذار ربات یا اپراتور یک پلن را در 3x-ui تمدید کرده است، ابتدا همه Writeهای جدید مبدأ را متوقف کنید و Dry-run بگیرید:
+
+```bash
+sudo --preserve-env=PASARGUARD_API_KEY \
+  pasarguard-manager entitlement-reconcile --workers 1
+```
+
+ابزار وضعیت، انقضا، گروه، Device limit و حجم را مقایسه می‌کند. شمارنده مصرف PasarGuard هرگز Reset نمی‌شود؛ برای پلن محدود، Limit مقصد طوری محاسبه می‌شود که حجم باقی‌مانده آن برابر دوره جاری 3x-ui باشد. این سیاست Customer-safe است و در Dual-run ممکن است کمی حجم اضافه به نفع کاربر بدهد، اما باعث قطع زودهنگام نمی‌شود.
+
+کاربران حذف‌شده، تعارض UUID، هویت تغییرکرده، Journal قدیمی و کاربران `target-authoritative` فقط با `SKIP` گزارش می‌شوند. پس از بررسی تمام سطرهای `UPDATE`، همان Plan را با شناسه چاپ‌شده اعمال کنید:
+
+```bash
+sudo --preserve-env=PASARGUARD_API_KEY \
+  pasarguard-manager entitlement-reconcile \
+  --workers 1 --apply --plan-id 'PLAN_ID'
+```
+
+در هر شکست، تغییرات همان Batch و Journal به وضعیت قبلی Rollback می‌شوند. پس از این تطبیق یک‌باره، ربات تمدید باید مستقیماً PasarGuard را مرجع قرار دهد؛ Gateway فقط لینک قدیمی را نگه می‌دارد و موتور Sync دائمی نیست.
 
 ### مانیتور خصوصی Refreshهای Gateway
 
