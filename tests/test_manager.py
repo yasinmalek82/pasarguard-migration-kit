@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -210,6 +211,38 @@ class ManagerTests(unittest.TestCase):
         activity = manager.load_activity(str(log))
         self.assertEqual(set(activity), {opaque})
         self.assertEqual(activity[opaque]["bytes"], 321)
+
+    def test_source_index_reads_legacy_database_in_raw_text_mode(self):
+        database = self.root / "legacy.db"
+        with sqlite3.connect(database) as db:
+            db.executescript(
+                """
+                CREATE TABLE clients (
+                    id INTEGER PRIMARY KEY, email TEXT, sub_id TEXT, uuid TEXT,
+                    flow TEXT, limit_ip INTEGER, total_gb INTEGER,
+                    expiry_time INTEGER, enable INTEGER, group_name TEXT,
+                    legacy_comment TEXT
+                );
+                CREATE TABLE client_traffics (
+                    id INTEGER PRIMARY KEY, email TEXT, enable INTEGER,
+                    up INTEGER, down INTEGER, expiry_time INTEGER, total INTEGER
+                );
+                CREATE TABLE client_inbounds (
+                    client_id INTEGER, inbound_id INTEGER, flow_override TEXT
+                );
+                CREATE TABLE inbounds (id INTEGER PRIMARY KEY, enable INTEGER);
+                INSERT INTO inbounds VALUES (70, 1);
+                """
+            )
+            db.execute(
+                "INSERT INTO clients VALUES (1, ?, 'old_token_123', ?, 'none', 0, 0, 0, 1, 'family', CAST(X'DB' AS TEXT))",
+                ("mother", self.user_uuid),
+            )
+            db.execute("INSERT INTO client_traffics VALUES (1, 'mother', 1, 0, 0, 0, 0)")
+            db.execute("INSERT INTO client_inbounds VALUES (1, 70, '')")
+        source = manager.load_source_index(str(database))
+        self.assertEqual(set(source), {"mother"})
+        self.assertEqual(source["mother"].vless_uuid, self.user_uuid)
 
     def test_binary_journal_error_names_file_without_printing_contents(self):
         binary = self.root / "journal.json"

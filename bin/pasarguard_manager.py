@@ -141,7 +141,7 @@ def load_journal(path: str) -> dict[str, Any]:
 
 
 def load_source_index(path: str) -> dict[str, SourceUser]:
-    with open_source_db(path) as db:
+    with open_source_db(path, raw_text=True) as db:
         users = read_source_users(db)
     return {user.username: user for user in users}
 

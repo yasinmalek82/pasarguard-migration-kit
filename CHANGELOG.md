@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.2 - 2026-08-14
+
+- Fixed the remaining Manager audit failure on legacy SQLite databases by reading source text as raw bytes before field-level validation.
+- Kept malformed legacy data isolated from unrelated users while preserving exact, privacy-safe field diagnostics for required values.
+- Disabled HTTP content encoding for API JSON and converted malformed response encoding into a controlled per-user API error.
+
 ## 1.1.1 - 2026-08-14
 
 - Fixed Manager audits failing when an unused legacy 3x-ui text column contains non-UTF-8 bytes.

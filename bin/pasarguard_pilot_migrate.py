@@ -76,7 +76,11 @@ class PasarApi:
     def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> Any:
         url = urljoin(self.base_url, path.lstrip("/"))
         body = None if payload is None else canonical_json(payload).encode("utf-8")
-        headers = {"Accept": "application/json", "X-Api-Key": self.api_key}
+        headers = {
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+            "X-Api-Key": self.api_key,
+        }
         if body is not None:
             headers["Content-Type"] = "application/json"
         request = Request(url, data=body, headers=headers, method=method)
@@ -93,7 +97,7 @@ class PasarApi:
             raise ApiError(method, path, exc.code, safe_api_detail(raw)) from exc
         except (URLError, TimeoutError, ssl.SSLError) as exc:
             raise PilotError(f"{method} {path} network/TLS failure: {exc}") from exc
-        except json.JSONDecodeError as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise PilotError(f"{method} {path} returned invalid JSON") from exc
 
     def groups(self) -> list[dict[str, Any]]:
@@ -188,18 +192,26 @@ class PasarApi:
         }
 
 
-def open_source_db(path: str) -> sqlite3.Connection:
+def open_source_db(path: str, *, raw_text: bool = False) -> sqlite3.Connection:
     resolved = Path(path).expanduser().resolve(strict=True)
     uri = f"file:{quote(str(resolved), safe='/')}?mode=ro"
     db = sqlite3.connect(uri, uri=True)
+    if raw_text:
+        # Long-lived 3x-ui databases can contain legacy TEXT values that are
+        # not valid UTF-8. Return SQLite text as bytes so the inventory can
+        # validate only the required fields and name an offending field.
+        db.text_factory = bytes
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA query_only=ON")
     integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
-    if integrity != "ok":
+    if integrity not in ("ok", b"ok"):
         db.close()
         raise PilotError(f"Source database integrity check failed: {integrity}")
     required = {"clients", "client_traffics", "client_inbounds", "inbounds"}
-    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    tables = {
+        row[0].decode("ascii") if isinstance(row[0], bytes) else row[0]
+        for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
     missing = sorted(required - tables)
     if missing:
         db.close()

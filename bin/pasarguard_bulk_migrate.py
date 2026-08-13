@@ -248,7 +248,10 @@ def read_source_users(db: sqlite3.Connection, now_ms: int | None = None) -> list
     if any(not item for item in sub_ids) or len(sub_ids) != len(set(sub_ids)):
         raise BulkError("Missing or duplicate source subscription IDs found")
 
-    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    tables = {
+        row[0].decode("ascii") if isinstance(row[0], bytes) else row[0]
+        for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
     external_by_client: dict[int, list[str]] = defaultdict(list)
     if "client_external_links" in tables:
         for row in db.execute(
