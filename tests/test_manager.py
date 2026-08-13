@@ -243,6 +243,46 @@ class ManagerTests(unittest.TestCase):
         self.assertFalse(changes)
         self.assertFalse(skipped)
 
+    def test_entitlement_plan_preserves_manual_target_groups(self):
+        target = {
+            "id": 7,
+            "username": "mother",
+            "status": "on_hold",
+            "expire": 0,
+            "data_limit": 900,
+            "used_traffic": 200,
+            "group_ids": [9],
+            "hwid_limit": 2,
+            "proxy_settings": {"vless": {"id": self.user_uuid}},
+        }
+        _plan_id, changes, skipped = manager.build_entitlement_plan(
+            FakeEntitlementApi(target), self.journal, {"mother": self.user}, workers=1
+        )
+        self.assertFalse(skipped)
+        self.assertEqual(changes[0].desired["group_ids"], [9])
+        self.assertNotIn("groups", changes[0].fields)
+
+    def test_entitlement_plan_never_disables_from_inactive_source(self):
+        inactive = manager.SourceUser(
+            **{**self.user.__dict__, "source_status": "disabled", "enabled": False}
+        )
+        target = {
+            "id": 7,
+            "username": "mother",
+            "status": "active",
+            "expire": manager.target_expire(self.user),
+            "data_limit": 950,
+            "used_traffic": 200,
+            "group_ids": [1],
+            "hwid_limit": 2,
+            "proxy_settings": {"vless": {"id": self.user_uuid}},
+        }
+        _plan_id, changes, skipped = manager.build_entitlement_plan(
+            FakeEntitlementApi(target), self.journal, {"mother": inactive}, workers=1
+        )
+        self.assertFalse(changes)
+        self.assertEqual(skipped["mother"], "INACTIVE_SOURCE_REQUIRES_REVIEW")
+
     def test_entitlement_reconcile_requires_plan_and_records_success(self):
         journal_path = self.root / "journal.json"
         journal_path.write_text(json.dumps(self.journal))
@@ -304,7 +344,7 @@ class ManagerTests(unittest.TestCase):
         def fail_verification(*call_args, **call_kwargs):
             nonlocal checks
             checks += 1
-            if checks == 3:
+            if checks == 2:
                 return ("quota",)
             return original_entitlement_fields(*call_args, **call_kwargs)
 

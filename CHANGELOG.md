@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 - 2026-08-14
+
+- Prevented renewal reconciliation from disabling a PasarGuard user based on an inactive legacy source record.
+- Preserved all group changes managed directly in PasarGuard instead of restoring stale Journal assignments.
+- Restricted automatic renewal detection to active source users with a real status or expiry transition.
+- Added readable current-to-desired status, expiry and quota details to the dry-run.
+
 ## 1.2.0 - 2026-08-14
 
 - Added PLAN_ID-gated reconciliation for renewals performed in the legacy 3x-ui panel.

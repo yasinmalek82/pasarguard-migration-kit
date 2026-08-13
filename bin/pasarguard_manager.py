@@ -245,7 +245,9 @@ def desired_entitlement(
         "status": expected_final_status(user),
         "expire": target_expire(user),
         "data_limit": data_limit,
-        "group_ids": sorted(set(map(int, entry.get("target_group_ids") or []))),
+        # Group membership is managed in PasarGuard after migration. Renewal
+        # reconciliation must never restore a stale Journal assignment.
+        "group_ids": sorted(set(map(int, target.get("group_ids") or []))),
         "note": (
             f"3x-ui renewal reconcile; source_id={user.client_id}; source_status={user.source_status}; "
             f"source_remaining={user.remaining}; target_used={target_used}; uuid_fp={user.uuid_fingerprint}"
@@ -297,6 +299,15 @@ def entitlement_rollback(target: dict[str, Any], desired: dict[str, Any]) -> dic
     if target.get("status") == "on_hold" and target.get("on_hold_expire_duration") is not None:
         rollback["on_hold_expire_duration"] = integer(target.get("on_hold_expire_duration"))
     return rollback
+
+
+def renewal_trigger_fields(target: dict[str, Any], desired: dict[str, Any]) -> tuple[str, ...]:
+    changed: list[str] = []
+    if str(target.get("status")) != str(desired["status"]):
+        changed.append("status")
+    if abs(parse_expire(target.get("expire")) - parse_expire(desired.get("expire"))) > 1000:
+        changed.append("expiry")
+    return tuple(changed)
 
 
 def audit_gateway_users(
@@ -376,12 +387,10 @@ def audit_gateway_users(
                         target,
                         str(journal.get("ip_limit_policy") or "block"),
                     )
-                    trigger_fields = entitlement_fields(
-                        source_user,
-                        target,
-                        desired,
-                        str(journal.get("ip_limit_policy") or "block"),
-                        include_quota=False,
+                    trigger_fields = (
+                        renewal_trigger_fields(target, desired)
+                        if source_user.source_status == "active"
+                        else ()
                     )
                     if trigger_fields:
                         issues.extend(
@@ -688,6 +697,9 @@ def build_entitlement_plan(
         if entry.get("target_authoritative"):
             skipped[username] = "TARGET_AUTHORITATIVE"
             continue
+        if user.source_status != "active":
+            skipped[username] = "INACTIVE_SOURCE_REQUIRES_REVIEW"
+            continue
         if (
             user.sub_id != str(entry.get("source_sub_id") or "")
             or user.uuid_fingerprint != str(entry.get("source_uuid_fingerprint") or "")
@@ -709,11 +721,8 @@ def build_entitlement_plan(
         if recovered_by_name or integer(target.get("id")) != integer(entry.get("target_user_id")):
             skipped[username] = "JOURNAL_TARGET_STALE"
             continue
-        if not entry.get("target_group_ids"):
-            skipped[username] = "TARGET_GROUPS_MISSING"
-            continue
         desired = desired_entitlement(user, entry, target, policy)
-        trigger_fields = entitlement_fields(user, target, desired, policy, include_quota=False)
+        trigger_fields = renewal_trigger_fields(target, desired)
         if not trigger_fields:
             continue
         fields = entitlement_fields(user, target, desired, policy)
@@ -757,9 +766,23 @@ def reconcile_entitlements(
     print("authority: current 3x-ui subscription period")
     print("quota-policy: preserve PasarGuard usage; match 3x-ui remaining quota")
     for change in changes:
+        current_expire = parse_expire(change.rollback.get("expire"))
+        desired_expire = parse_expire(change.desired.get("expire"))
+        current_expire_text = (
+            datetime.fromtimestamp(current_expire / 1000, tz=UTC).date().isoformat()
+            if current_expire > 0
+            else "none"
+        )
+        desired_expire_text = (
+            datetime.fromtimestamp(desired_expire / 1000, tz=UTC).date().isoformat()
+            if desired_expire > 0
+            else "none"
+        )
         print(
             f"UPDATE {change.username}: fields={','.join(change.fields)} "
-            f"target-limit={integer(change.desired['data_limit'])}"
+            f"status={change.rollback.get('status')}->{change.desired.get('status')} "
+            f"expiry={current_expire_text}->{desired_expire_text} "
+            f"target-limit={format_bytes(integer(change.desired['data_limit']))}"
         )
     for username, reason in skipped.items():
         print(f"SKIP {username}: {reason}")
