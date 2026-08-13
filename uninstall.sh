@@ -13,7 +13,8 @@ rm -f \
   "${destdir}/usr/local/bin/pasarguard-pilot-migrate" \
   "${destdir}/usr/local/bin/pasarguard-bulk-migrate" \
   "${destdir}/usr/local/bin/pasarguard-gateway-build" \
-  "${destdir}/usr/local/bin/pasarguard-gateway-verify"
+  "${destdir}/usr/local/bin/pasarguard-gateway-verify" \
+  "${destdir}/usr/local/bin/pasarguard-manager"
 rm -rf "${destdir}/opt/pasarguard-migration-kit"
 
 echo "PasarGuard Migration Kit removed."

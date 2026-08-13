@@ -108,3 +108,16 @@ IP هم‌زمان و Device یک مفهوم نیستند؛ این تبدیل س
 3. کدام تصمیم یا Command امن، Blocker را رفع می‌کند.
 
 ابزار هیچ مسیر `--force` عمومی برای دورزدن Backup، Preflight، Plan ID یا Final-sync ندارد.
+
+## حذف اتفاقی کاربر مقصد
+
+| وضعیت | رفتار Manager |
+|---|---|
+| Target حذف شده و Source/Journal هم‌هویت هستند | Dry-run بازیابی با Plan ID |
+| Target حذف شده و Source در DB زنده نیست | Block؛ فقط Backup معتبر به‌عنوان `--db` پذیرفته می‌شود |
+| Username مقصد دوباره اشغال شده | Block بدون Write |
+| UUID یا Sub ID مبدأ با Journal فرق دارد | Block به‌عنوان Identity conflict |
+| Target-authoritative حذف شده | Block؛ UUID مستقل مقصد قابل حدس نیست |
+| ساخت Target موفق ولی Map/Nginx/Verification شکست خورد | Rollback کاربر جدید، Journal و Map |
+
+حذف‌شدن Source هیچ‌وقت به معنی حذف Target یا Mapping نیست. نبودن مبدأ فقط در Audit نمایش داده می‌شود و تصمیم حذف کاملاً دستی باقی می‌ماند.

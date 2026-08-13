@@ -18,6 +18,9 @@ A dependency-free, safety-focused toolkit for migrating users from a SQLite-base
 - final synchronization immediately before cutover;
 - an Nginx gateway that keeps old `/sub/<token>` URLs working;
 - byte-for-byte verification of every gateway response;
+- an interactive post-migration manager for audits, deleted-user recovery and retirement monitoring;
+- opt-in privacy-safe Gateway refresh activity without logging IPs, tokens, URIs or User-Agents;
+- old-Xray traffic snapshots for evidence-based stop and uninstall readiness;
 - no third-party Python dependencies.
 
 ## Requirements
@@ -58,6 +61,7 @@ Installed commands:
 | `pasarguard-bulk-migrate` | Inventory, plan, migrate, resume and final-sync |
 | `pasarguard-gateway-build` | Build private Nginx mapping/configuration files |
 | `pasarguard-gateway-verify` | Compare every old URL with its direct PasarGuard response |
+| `pasarguard-manager` | Audit mappings, recover deleted target users and monitor retirement readiness |
 
 ## Safe workflow
 
@@ -86,6 +90,12 @@ sudo pasarguard-bulk-migrate \
 ```
 
 Run a real pilot with an HWID-capable client before using device limits in bulk. See the Persian guide and scenario matrix for conflict resolution, final-sync, Gateway verification and rollback.
+
+## Post-migration manager
+
+Run `sudo pasarguard-manager` for the interactive terminal menu. It shows a redacted Gateway table, audits source/target/map consistency, recovers a deleted PasarGuard user with the original VLESS UUID, rebuilds installed maps atomically, and measures whether old Xray traffic stayed quiet long enough for a stop test.
+
+The optional activity monitor records only timestamp, an opaque path fingerprint, HTTP status and response size. It never logs client IPs, subscription tokens, request URIs or User-Agents. A real HWID-capable client test is still required when PasarGuard returns a device challenge.
 
 ## Safety model
 

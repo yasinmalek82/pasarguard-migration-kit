@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0 - 2026-08-14
+
+- Added an interactive and scriptable post-migration manager.
+- Added redacted Gateway inventory and source/target/map reconciliation.
+- Added transactional recovery for accidentally deleted PasarGuard users.
+- Preserved UUID, groups, remaining quota, expiry, status and HWID policy during recovery.
+- Added atomic Journal and Nginx map updates with rollback and post-recovery verification.
+- Added opt-in privacy-safe Gateway activity monitoring without IPs, tokens, URIs or User-Agents.
+- Added old-Xray traffic snapshots and stop/uninstall readiness gates.
+- Added optional `PASARGUARD_TEST_HWID` forwarding for device-policy verification.
+
 ## 1.0.0 - 2026-08-12
 
 - Read-only 3x-ui SQLite inventory and integrity checks.

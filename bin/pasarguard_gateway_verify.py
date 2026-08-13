@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import os
 import socket
 import ssl
 import sys
@@ -31,8 +32,29 @@ def read_response_body(response: Any) -> bytes:
     return body
 
 
-def fetch_target(url: str, timeout: float, context: ssl.SSLContext, user_agent: str) -> tuple[int, bytes]:
-    request = Request(url, headers={"Accept": "*/*", "User-Agent": user_agent}, method="GET")
+def safe_hwid(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not value or len(value) > 512 or "\r" in value or "\n" in value:
+        raise VerifyError("PASARGUARD_TEST_HWID is invalid")
+    try:
+        value.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise VerifyError("PASARGUARD_TEST_HWID must be ASCII") from exc
+    return value
+
+
+def fetch_target(
+    url: str,
+    timeout: float,
+    context: ssl.SSLContext,
+    user_agent: str,
+    hwid: str | None = None,
+) -> tuple[int, bytes]:
+    headers = {"Accept": "*/*", "User-Agent": user_agent}
+    if hwid:
+        headers["X-HWID"] = safe_hwid(hwid)
+    request = Request(url, headers=headers, method="GET")
     try:
         with urlopen(request, timeout=timeout, context=context) as response:
             return response.status, read_response_body(response)
@@ -50,17 +72,20 @@ def fetch_gateway(
     timeout: float,
     context: ssl.SSLContext,
     user_agent: str,
+    hwid: str | None = None,
 ) -> tuple[int, bytes]:
     try:
         raw_socket = socket.create_connection((connect_host, port), timeout=timeout)
         with context.wrap_socket(raw_socket, server_hostname=old_host) as tls_socket:
-            request = (
+            request_text = (
                 f"GET {path} HTTP/1.1\r\n"
                 f"Host: {old_host}:{port}\r\n"
                 f"User-Agent: {user_agent}\r\n"
-                "Accept: */*\r\n"
-                "Connection: close\r\n\r\n"
-            ).encode("ascii")
+            )
+            if hwid:
+                request_text += f"X-HWID: {safe_hwid(hwid)}\r\n"
+            request_text += "Accept: */*\r\nConnection: close\r\n\r\n"
+            request = request_text.encode("ascii")
             tls_socket.sendall(request)
             response = http.client.HTTPResponse(tls_socket)
             response.begin()
@@ -119,9 +144,10 @@ def main() -> int:
     if args.limit:
         entries = entries[: args.limit]
     context = ssl.create_default_context(cafile=args.ca_file)
+    test_hwid = os.environ.get("PASARGUARD_TEST_HWID")
     failures = 0
     for index, (username, old_path, target_url) in enumerate(entries, start=1):
-        target_status, target_body = fetch_target(target_url, args.timeout, context, args.user_agent)
+        target_status, target_body = fetch_target(target_url, args.timeout, context, args.user_agent, test_hwid)
         gateway_status, gateway_body = fetch_gateway(
             args.connect_host,
             args.port,
@@ -130,6 +156,7 @@ def main() -> int:
             args.timeout,
             context,
             args.user_agent,
+            test_hwid,
         )
         matches = responses_match(target_status, target_body, gateway_status, gateway_body)
         result = "OK" if matches else "MISMATCH"

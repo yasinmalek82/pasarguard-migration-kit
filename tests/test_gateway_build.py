@@ -92,6 +92,28 @@ class GatewayBuildTests(unittest.TestCase):
         self.assertIn("proxy_pass https://pasarguard_subscription_backend$pg_subscription_path$is_args$args;", rendered)
         self.assertNotIn("proxy_set_header User-Agent", rendered)
 
+    def test_opt_in_activity_log_excludes_ip_uri_and_user_agent(self):
+        rendered = gateway.render_server(
+            "old.example.com",
+            2096,
+            "/cert.pem",
+            "/key.pem",
+            "/map.conf",
+            "panel.example.com",
+            8000,
+            "/ca.pem",
+            "/var/log/nginx/pg-activity.log",
+            "/activity-map.conf",
+        )
+        self.assertIn("pasarguard_gateway_activity", rendered)
+        self.assertIn("$time_iso8601 $pg_subscription_user $status $body_bytes_sent", rendered)
+        self.assertNotIn("$remote_addr", rendered)
+        self.assertNotIn("$request_uri", rendered)
+        self.assertNotIn("$http_user_agent", rendered)
+        activity_map = gateway.render_activity_map(gateway.extract_mappings(self.value)[2])
+        self.assertIn(gateway.activity_fingerprint("/sub/old_token_123"), activity_map)
+        self.assertNotIn("user_a", activity_map)
+
     def test_private_writer_uses_mode_0600(self):
         output = self.root / "private.conf"
         gateway.write_private(output, "secret\n")
@@ -120,6 +142,10 @@ class GatewayBuildTests(unittest.TestCase):
         self.assertFalse(verifier.responses_match(403, b"forbidden", 403, b"forbidden"))
         self.assertFalse(verifier.responses_match(200, b"", 200, b""))
         self.assertTrue(verifier.responses_match(200, b"subscription", 200, b"subscription"))
+
+    def test_hwid_header_rejects_injection(self):
+        with self.assertRaises(verifier.VerifyError):
+            verifier.safe_hwid("device\r\nX-Evil: yes")
 
     def test_duplicate_old_token_is_rejected(self):
         self.value["users"]["user_b"]["source_sub_id"] = "old_token_123"

@@ -311,6 +311,93 @@ Gateway فقط Subscription را منتقل می‌کند. اگر Xray قدیم�
 3. سپس کاربران یا Inboundهای قدیمی را Disable کنید؛
 4. در نهایت پنل و Xray قدیمی را بازنشسته کنید.
 
+## مدیریت بعد از مهاجرت
+
+برای سروری که مهاجرت و Gateway قبلاً روی آن اجرا شده، منوی تعاملی را باز کنید:
+
+```bash
+sudo pasarguard-manager
+```
+
+منو می‌تواند جدول بدون Token را نمایش دهد، Source/Target/Map را Audit کند، Snapshot ترافیک قدیمی بگیرد، آمادگی خاموشی را بسنجد، کاربر حذف‌شده مقصد را بازیابی کند و Mapها را اتمیک بازسازی کند.
+
+فرمان‌های غیرتعاملی:
+
+```bash
+sudo pasarguard-manager list
+sudo pasarguard-manager audit --problems
+sudo pasarguard-manager snapshot
+sudo pasarguard-manager readiness --quiet-hours 72 --stop-test-hours 72
+```
+
+### مانیتور خصوصی Refreshهای Gateway
+
+Gateway اولیه عمداً `access_log off` داشت. برای فعال‌کردن مانیتور بدون ثبت اطلاعات حساس ابتدا Dry-run و سپس Apply کنید:
+
+```bash
+sudo pasarguard-manager activity-enable
+sudo pasarguard-manager activity-enable --apply
+```
+
+این عملیات فقط Config دارای Marker رسمی ابزار را تغییر می‌دهد، Backup می‌گیرد، `nginx -t` اجرا می‌کند و در شکست Rollback می‌شود. Log فقط زمان، Fingerprint مبهم کاربر، HTTP status و تعداد بایت پاسخ را نگه می‌دارد؛ IP، Token، URI و User-Agent ثبت نمی‌شوند.
+
+### بازیابی کاربر حذف‌شده از PasarGuard
+
+ابتدا وضعیت را تأیید کنید:
+
+```bash
+sudo pasarguard-manager audit --problems
+sudo pasarguard-manager recover exact_username
+```
+
+اگر وضعیت `TARGET_MISSING` بود و Dry-run درست بود، `PLAN_ID` چاپ‌شده را وارد کنید:
+
+```bash
+sudo pasarguard-manager recover exact_username \
+  --apply \
+  --plan-id 'PLAN_ID_FROM_DRY_RUN' \
+  --old-host 'old-panel.example.com' \
+  --port 2096
+```
+
+بازیابی، Username آزاد و هویت مبدأ را بررسی می‌کند؛ همان UUID، گروه‌ها، حجم باقی‌مانده، انقضا، وضعیت و Device limit را می‌سازد؛ Subscription جدید را در Journal ثبت می‌کند؛ Map قدیمی را به مسیر جدید وصل می‌کند؛ Nginx را بررسی و Reload می‌کند؛ و پاسخ لینک قدیمی را با PasarGuard مقایسه می‌کند. در شکست، کاربر تازه، Journal و Map Rollback می‌شوند.
+
+اگر کاربر HWID limit دارد، اتصال نهایی را با برنامه واقعی مثل Happ تست کنید. برای Verification خودکار می‌توان Device ID آزمایشی را موقتاً فقط در Environment همان Process قرار داد:
+
+```bash
+sudo env PASARGUARD_TEST_HWID='DEVICE_ID' \
+  pasarguard-manager recover exact_username \
+  --apply --plan-id 'PLAN_ID' \
+  --old-host 'old-panel.example.com' --port 2096
+```
+
+اگر کاربر از دیتابیس زنده 3x-ui هم حذف شده، یک Backup معتبر را Read-only بدهید؛ کل دیتابیس Restore نمی‌شود:
+
+```bash
+sudo pasarguard-manager \
+  --db /root/x-ui-before-pasarguard-migration.db \
+  recover exact_username
+```
+
+بازیابی خودکار کاربران `target-authoritative` مسدود است، چون UUID مستقل مقصد در Journal ذخیره نشده و حدس‌زدن آن خطرناک است.
+
+### معیار واقعی خاموش‌کردن 3x-ui
+
+Refresh شدن Subscription به‌تنهایی کافی نیست. Manager شمارنده‌های `client_traffics` را در دو زمان مقایسه می‌کند:
+
+```bash
+sudo pasarguard-manager snapshot
+# حداقل ۷۲ ساعت بعد
+sudo pasarguard-manager readiness --quiet-hours 72
+```
+
+- `NOT READY`: مقصد/Mapping خراب است، Baseline کامل نشده یا ترافیک قدیمی رشد کرده؛
+- `READY FOR STOP TEST`: ترافیک قدیمی در بازه تعیین‌شده رشد نکرده؛ سرویس را فقط Stop کنید؛
+- `STOP TEST RUNNING`: سرویس خاموش است ولی دوره مشاهده کامل نشده؛
+- `READY FOR UNINSTALL`: Quiet window و Stop-test هر دو موفق بوده‌اند.
+
+این گزارش جای تست اتصال واقعی گوشی را نمی‌گیرد؛ Update Subscription و اتصال موفق با Happ همچنان Gate نهایی است.
+
 ## Rollback
 
 اگر Gateway قبل از Cutover خطا داشت، پورت Production را تغییر ندهید.

@@ -25,7 +25,8 @@ for required in \
   bin/pasarguard_pilot_migrate.py \
   bin/pasarguard_bulk_migrate.py \
   bin/pasarguard_gateway_build.py \
-  bin/pasarguard_gateway_verify.py; do
+  bin/pasarguard_gateway_verify.py \
+  bin/pasarguard_manager.py; do
   if [[ ! -f "${repo_dir}/${required}" ]]; then
     echo "Release is incomplete; missing ${required}" >&2
     exit 1
@@ -55,3 +56,4 @@ python3 -m py_compile "${install_root}"/bin/*.py
 version=$(tr -d '[:space:]' < "${install_root}/VERSION")
 echo "PasarGuard Migration Kit ${version} installed successfully."
 echo "Start with: pasarguard-bulk-migrate --help"
+echo "Post-migration management: sudo pasarguard-manager"

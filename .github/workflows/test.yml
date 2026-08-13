@@ -32,6 +32,8 @@ jobs:
             "$smoke_root/usr/local/bin/pasarguard-preflight" --help >/dev/null
           PASARGUARD_MIGRATION_INSTALL_ROOT="$smoke_root/opt/pasarguard-migration-kit" \
             "$smoke_root/usr/local/bin/pasarguard-bulk-migrate" --help >/dev/null
+          PASARGUARD_MIGRATION_INSTALL_ROOT="$smoke_root/opt/pasarguard-migration-kit" \
+            "$smoke_root/usr/local/bin/pasarguard-manager" --help >/dev/null
           DESTDIR="$smoke_root" ./uninstall.sh
           test ! -e "$smoke_root/opt/pasarguard-migration-kit"
       - name: Release archive smoke test
